@@ -4,9 +4,14 @@ const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
 const { v4: uuidv4 } = require('uuid');
-const { getAccessToken, searchFiles, downloadFile, uploadDocxToSharePoint } = require('./sharepoint');
-const { extractText } = require('./extractors');
 const OpenAI = require('openai');
+const {
+  getAccessToken,
+  searchFiles,
+  searchFilesLite,
+  uploadDocxToSharePoint
+} = require('./sharepoint');
+const { extractText } = require('./extractors');
 
 const app = express();
 app.use(express.json());
@@ -35,6 +40,7 @@ function createDocxWithLibreOffice(content, filename) {
   }
 }
 
+// 🔍 Lecture intelligente
 app.post('/ask', async (req, res) => {
   try {
     const { question, keyword } = req.body;
@@ -44,20 +50,8 @@ app.post('/ask', async (req, res) => {
     const files = await searchFiles(token, keywords);
     if (files.length === 0) return res.status(404).json({ error: 'Aucun fichier trouvé.' });
 
-    const contents = [];
-
-    for (const file of files) {
-      if (file.name.startsWith('~$')) continue;
-      const buffer = await downloadFile(token, file.id);
-      const text = await extractText(file.name, buffer);
-      if (!text || text.trim() === '') continue;
-
-      contents.push(`---\n🗂️ ${file.path}\n\n${text.trim().substring(0, 3000)}`);
-    }
-
-    if (contents.length === 0) return res.status(404).json({ error: 'Aucun contenu lisible trouvé.' });
-
-    const combinedText = contents.join('\n\n');
+    const links = files.map(f => `• [${f.name}](${f.webUrl})`).join('\n');
+    const texts = files.map(f => `---\n🗂️ ${f.path}\n\n${f.text}`).join('\n\n');
 
     const prompt = `
 Tu es InfraGPT, assistant IA connecté à la documentation technique stockée dans SharePoint.
@@ -65,12 +59,13 @@ Tu es InfraGPT, assistant IA connecté à la documentation technique stockée da
 Tu dois répondre uniquement à partir des documents suivants.
 
 Si tu ne trouves pas la réponse dans ces textes, dis simplement :
-"Je n’ai pas trouvé cette information dans les documents disponibles."
+"Je n'ai pas trouvé cette information dans les documents disponibles."
+${links}
 
 ---
 
-DOCUMENTS :
-${combinedText}
+EXTRAITS :
+${texts}
 
 ---
 
@@ -79,7 +74,7 @@ ${question}
 
 ---
 
-Réponds de manière claire, structurée et factuelle.
+Réponds clairement, en indiquant les documents utilisés.
 `;
 
     const completion = await openai.chat.completions.create({
@@ -95,6 +90,7 @@ Réponds de manière claire, structurée et factuelle.
   }
 });
 
+// ✍️ Écriture de procédure
 app.post('/write', async (req, res) => {
   try {
     const { procedureTitle, procedureContent } = req.body;
@@ -110,7 +106,7 @@ app.post('/write', async (req, res) => {
     const fileUrl = await uploadDocxToSharePoint(token, fileName, buffer);
 
     res.json({
-      message: `✅ Procédure "${procedureTitle}" enregistrée dans SharePoint.`,
+      message: `✅ Procédure "${procedureTitle}" enregistrée.`,
       fileUrl
     });
 
@@ -120,6 +116,35 @@ app.post('/write', async (req, res) => {
   }
 });
 
-app.listen(3000, () => {
-  console.log('✅ Agent GPT SharePoint prêt sur http://localhost:3000');
+// 📂 Listing rapide de fichiers
+app.post('/list', async (req, res) => {
+  try {
+    const { keyword } = req.body;
+    if (!keyword) return res.status(400).json({ error: "Mot-clé requis." });
+
+    const token = await getAccessToken();
+    const files = await searchFilesLite(token, [keyword]);
+
+    if (files.length === 0) {
+      return res.status(404).json({ error: "Aucun fichier trouvé." });
+    }
+
+    const list = files.map(f => `• [${f.name}](${f.webUrl})`).join('\n');
+    const message = `📂 ${files.length} fichier(s) trouvé(s) pour "${keyword}" :\n\n${list}`;
+
+    res.json({ count: files.length, files, message });
+  } catch (e) {
+    console.error("❌ ERREUR /list :", e);
+    res.status(500).json({ error: e.message });
+  }
 });
+
+// ✅ EXPORT pour les tests avec Supertest
+module.exports = app;
+
+// 🚀 Si lancé directement, démarre le serveur (prod/dev)
+if (require.main === module) {
+  app.listen(3000, () => {
+    console.log('✅ Agent GPT SharePoint prêt sur http://localhost:3000');
+  });
+}

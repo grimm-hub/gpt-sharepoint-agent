@@ -1,5 +1,7 @@
 const axios = require('axios');
 const path = require('path');
+const { extractText } = require('./extractors');
+const { loadCache, saveCache } = require('./cache'); // ✅ ajout
 
 function normalize(str) {
   return str.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -31,11 +33,13 @@ async function listAllFilesInFolder(token, folderPath) {
       const subPath = path.posix.join(folderPath, item.name);
       const subFiles = await listAllFilesInFolder(token, subPath);
       files.push(...subFiles);
-    } else if (item.file) {
+    } else if (item.file && !item.name.startsWith('~$')) {
       files.push({
         id: item.id,
         name: item.name,
-        path: folderPath + "/" + item.name
+        path: folderPath + "/" + item.name,
+        webUrl: item.webUrl,
+        lastModified: item.lastModifiedDateTime // nécessaire pour le cache
       });
     }
   }
@@ -55,57 +59,66 @@ async function downloadFile(token, fileId) {
 }
 
 async function searchFiles(token, keywords) {
-  const ALLOWED_EXTENSIONS = ['.docx', '.pdf', '.txt'];
-  if (!Array.isArray(keywords)) {
-    keywords = [keywords];
-  }
+  if (!Array.isArray(keywords)) keywords = [keywords];
 
   const rootFolder = "Base de connaissance GPT";
   const allFiles = await listAllFilesInFolder(token, rootFolder);
-
-  console.log("📂 Fichiers explorés :", allFiles.length);
-
-  // ➕ Filtrage uniquement sur fichiers utiles
-  const candidates = allFiles.filter(file => {
-    const ext = path.extname(file.name).toLowerCase();
-    if (!ALLOWED_EXTENSIONS.includes(ext)) return false;
-
-    const combined = `${file.name} ${file.path}`;
-    return keywords.some(k =>
-      normalize(combined).includes(normalize(k))
-    );
-  });
-
-  console.log(`🔎 ${candidates.length} fichier(s) sélectionné(s) pour extraction`);
-
   const matchingFiles = [];
 
-  const { extractText } = require('./extractors');
+  const cache = loadCache();
+  let modified = false;
 
-  for (const file of candidates) {
+  for (const file of allFiles) {
     try {
+      const cacheKey = file.path;
+      const cached = cache[cacheKey];
+
+      if (cached && cached.lastModified === file.lastModified) {
+        const match = keywords.some(k =>
+          normalize(`${file.name} ${file.path} ${cached.text}`).includes(normalize(k))
+        );
+        if (match) {
+          matchingFiles.push({ ...file, text: cached.text });
+        }
+        continue;
+      }
+
       const buffer = await downloadFile(token, file.id);
       const text = await extractText(file.name, buffer);
-      if (!text || text.trim().length < 100) continue;
+      if (!text || text.trim() === '') continue;
 
-      matchingFiles.push({
-        ...file,
+      const match = keywords.some(k =>
+        normalize(`${file.name} ${file.path} ${text}`).includes(normalize(k))
+      );
+
+      if (match) {
+        matchingFiles.push({ ...file, text: text.trim().substring(0, 3000) });
+      }
+
+      cache[cacheKey] = {
+        lastModified: file.lastModified || new Date().toISOString(),
         text: text.trim().substring(0, 3000)
-      });
+      };
 
-      console.log(`🟢 Match confirmé : ${file.name}`);
+      modified = true;
+
     } catch (err) {
-      console.warn(`⚠️ Skip ${file.name} (erreur) : ${err.message}`);
+      console.warn(`⚠️ Skip ${file.name} : ${err.message}`);
     }
   }
 
-  if (matchingFiles.length === 0) {
-    console.warn("❌ Aucun fichier correspondant trouvé.");
-  } else {
-    console.log(`✅ ${matchingFiles.length} fichier(s) finalisé(s)`);
-  }
-
+  if (modified) saveCache(cache);
   return matchingFiles;
+}
+
+async function searchFilesLite(token, keywords) {
+  if (!Array.isArray(keywords)) keywords = [keywords];
+
+  const rootFolder = "Base de connaissance GPT";
+  const allFiles = await listAllFilesInFolder(token, rootFolder);
+  return allFiles.filter(file =>
+    keywords.some(k => normalize(`${file.name} ${file.path}`).includes(normalize(k)))
+  );
 }
 
 async function uploadDocxToSharePoint(token, fileName, buffer) {
@@ -119,14 +132,14 @@ async function uploadDocxToSharePoint(token, fileName, buffer) {
     }
   });
 
-  console.log(`✅ Fichier ${fileName} uploadé avec succès dans ${folderPath}`);
   return res.data.webUrl;
 }
 
 module.exports = {
   getAccessToken,
-  searchFiles,
   listAllFilesInFolder,
   downloadFile,
+  searchFiles,
+  searchFilesLite,
   uploadDocxToSharePoint
 };
