@@ -1,7 +1,7 @@
 const axios = require('axios');
 const path = require('path');
 const { extractText } = require('./extractors');
-const { loadCache, saveCache } = require('./cache'); // ✅ ajout
+const { loadCache, saveCache } = require('./cache');
 
 function normalize(str) {
   return str.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -39,7 +39,7 @@ async function listAllFilesInFolder(token, folderPath) {
         name: item.name,
         path: folderPath + "/" + item.name,
         webUrl: item.webUrl,
-        lastModified: item.lastModifiedDateTime // nécessaire pour le cache
+        lastModified: item.lastModifiedDateTime
       });
     }
   }
@@ -70,6 +70,12 @@ async function searchFiles(token, keywords) {
 
   for (const file of allFiles) {
     try {
+      // 🔴 Fichier problématique ignoré manuellement
+      if (file.name === 'Reboot Service IPOCC.docx') {
+        console.warn(`⏩ Fichier ignoré manuellement : ${file.name}`);
+        continue;
+      }
+
       const cacheKey = file.path;
       const cached = cache[cacheKey];
 
